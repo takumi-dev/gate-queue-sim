@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gate Queue Sim — Interactive example</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f2;color:#162c30;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--accent:#a04223}
+main{max-width:1060px;margin:auto;padding:26px clamp(16px,4vw,44px) 30px}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #cad6d1;padding-bottom:18px}a{color:var(--accent);font-weight:600;text-underline-offset:4px}
+strong{font-size:16px}small,footer,label,.note{color:#50666a;font-size:14px}
+.logo{display:inline-block;background:repeating-linear-gradient(90deg,var(--accent) 0 4px,transparent 4px 7px);width:26px;height:20px;vertical-align:middle;margin-right:10px;transform:skew(-12deg)}
+h1{max-width:810px;font-size:clamp(30px,4.3vw,48px);line-height:1.12;letter-spacing:-.045em;margin:32px 0 16px}
+p{margin:6px 0 18px}article{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;margin:26px 0 18px}
+section,details{background:white;border:1px solid #d2dcd8;border-radius:15px;padding:clamp(16px,3vw,28px);min-width:0}
+h2,.kicker{font:bold 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.12em;margin:0;color:var(--accent)}
+label{display:block;margin:22px 0 0;font-weight:550}
+output{font:600 16px ui-monospace,monospace;color:#142f32}
+input,select{width:100%;margin:12px 0 0;accent-color:var(--accent)}select,button{font:inherit;border:1px solid #b6c8c2;padding:7px 12px;border-radius:8px;background:#fff;color:#193237;cursor:pointer}button{font-size:14px}
+button:hover,summary:hover{color:var(--accent)}:focus-visible{outline:3px solid #de8710;outline-offset:3px}
+#big{font-size:clamp(32px,5vw,54px);line-height:1.2;letter-spacing:-.045em;font-weight:700;color:var(--accent);overflow-wrap:anywhere}
+#bars{display:grid;gap:12px;margin:18px 0}.meter{height:7px;background:#e6eeeb;border-radius:9px;margin-top:4px}.meter i{display:block;height:100%;background:var(--accent);border-radius:8px}
+.note{margin:17px 0 0}summary{cursor:pointer;font-weight:600}details{margin:12px 0;padding:16px 20px}
+textarea,pre{border:0;border-radius:9px;background:#112a2e;color:#e1f4e9;padding:16px;width:100%;font:13px/1.65 ui-monospace,monospace;white-space:pre;overflow:auto;max-height:360px}
+#copy{background:var(--accent);color:white;border:0;margin-top:10px}footer{margin-top:24px}
+@media(max-width:690px){article{grid-template-columns:1fr}h1{margin-top:20px}main{padding-top:16px}label{margin-top:14px}}
+</style></head>
+<body><main>
+<header><strong><span class="logo" aria-hidden="true"></span>Gate Queue Sim</strong><a href="https://github.com/takumi-dev/gate-queue-sim">GitHub ↗</a></header>
+<h1>How many gates keep 95% of waits at two minutes or less?</h1><p>Hold the visitor count constant and change early to burst. Compare the suggested gates with the p95 wait for your current lanes. All times use seconds.</p>
+<article><section><div class="row"><h2>Inputs</h2><button id="reset">Reset</button></div><form><label for="x"><span class="row">Visitors in 15 minutes<output id="vx"></output></span></label><input aria-label="Visitors in 15 minutes" type="range" min="50" max="1200" value="450" step="25" id="x"><label for="y"><span class="row">Service · seconds<output id="vy"></output></span></label><input aria-label="Service · seconds" type="range" min="2" max="40" value="12" step="1" id="y"><label for="z"><span class="row">Open gates<output id="vz"></output></span></label><input aria-label="Open gates" type="range" min="1" max="20" value="4" step="1" id="z"><label>Arrival profile<select id="profile"><option value="early">Early</option><option value="uniform">Uniform</option><option value="steady">Steady</option><option value="burst">Burst</option></select></label></form></section>
+<section aria-live="polite"><div class="kicker" id="unit"></div><div id="big"></div><div id="detail"></div><div id="bars"></div><div id="timeline"></div><p class="note" id="note"></p></section></article>
+<details><summary>Use this configuration in TypeScript</summary><div class="row"><small>Updates as you change the inputs</small><button id="copy">Copy code</button></div><textarea id="code" aria-label="TypeScript example" readonly rows="11"></textarea></details>
+<details><summary>Inspect the result</summary><pre id="json"></pre></details>
+<footer><span>MIT · Runs locally · Synthetic data</span><span lang="ja">来場分布と受付秒数から待ち時間と必要ゲート数を試算します。</span></footer>
+</main><script>
+'use strict';
+function integer(n, name, min = 0, max = Number.MAX_SAFE_INTEGER) {
+    if (!Number.isSafeInteger(n) || n < min || n > max)
+        throw new RangeError(name);
+    return n;
+}
+function randomSource(seed) {
+    let state = integer(seed, 'seed', 0, 4294967295);
+    return () => {
+        state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+        return state / 4294967296;
+    };
+}
+/**
+ * Generate arrivals for one simulated window. Pass the result directly to simulateGates.
+ *
+ * @example
+ * arrivals({visitors:20,windowSec:120,serviceSec:6})
+ */
+function arrivals({ visitors, windowSec, serviceSec, profile = 'steady', seed = 1, }) {
+    integer(visitors, 'visitors', 0, 1000000);
+    integer(windowSec, 'windowSec');
+    integer(serviceSec, 'serviceSec', 1);
+    const random = randomSource(seed);
+    if (!['steady', 'uniform', 'early', 'burst'].includes(profile))
+        throw new TypeError('Unknown profile');
+    return Array.from({ length: visitors }, (_, i) => {
+        const t = profile === 'burst'
+            ? 0
+            : profile === 'steady'
+                ? i / visitors
+                : profile === 'early'
+                    ? random() ** 2
+                    : random();
+        return { arrivalSec: Math.floor(t * windowSec), serviceSec };
+    });
+}
+function ordered(input) {
+    return input
+        .map(({ arrivalSec, serviceSec }, index) => ({
+        index,
+        arrivalSec: integer(arrivalSec, 'arrivalSec'),
+        serviceSec: integer(serviceSec, 'serviceSec', 1),
+    }))
+        .sort((a, b) => a.arrivalSec - b.arrivalSec);
+}
+const earlier = (a, b) => a.free < b.free || (a.free === b.free && a.gate < b.gate);
+// One FIFO line feeds a min-heap of gates ordered by next availability.
+function run(rows, gates) {
+    integer(gates, 'gates', 1, 1000000);
+    const heap = Array.from({ length: Math.min(gates, rows.length) }, (_, gate) => ({ gate, free: 0 }));
+    const waits = [], starts = [];
+    let front = 0, peakQueue = 0, sum = 0, finishSec = 0;
+    const visits = rows.map((v) => {
+        const { gate, free } = heap[0];
+        const startSec = Math.max(free, v.arrivalSec), endSec = integer(startSec + v.serviceSec, 'endSec');
+        const waitSec = startSec - v.arrivalSec;
+        sum += waitSec;
+        waits.push(waitSec);
+        finishSec = Math.max(finishSec, endSec);
+        while (front < starts.length && starts[front] <= v.arrivalSec)
+            front++;
+        if (waitSec > 0)
+            starts.push(startSec);
+        peakQueue = Math.max(peakQueue, starts.length - front);
+        let i = 0;
+        const next = { gate, free: endSec };
+        while (2 * i + 1 < heap.length) {
+            let j = 2 * i + 1;
+            if (j + 1 < heap.length && earlier(heap[j + 1], heap[j]))
+                j++;
+            if (!earlier(heap[j], next))
+                break;
+            heap[i] = heap[j];
+            i = j;
+        }
+        heap[i] = next;
+        return { ...v, gate, startSec, endSec, waitSec };
+    });
+    waits.sort((a, b) => a - b);
+    return {
+        gates,
+        visits,
+        peakQueue,
+        finishSec,
+        meanWaitSec: sum / (rows.length || 1),
+        p95WaitSec: waits[Math.ceil(0.95 * waits.length) - 1] ?? 0,
+        maxWaitSec: waits[waits.length - 1] ?? 0,
+    };
+}
+/**
+ * Assign a single line to the earliest free lane, breaking ties by lane number.
+ * @returns Service intervals, nearest-rank p95 and peak waiting count excluding visitors being served.
+ *
+ * @example
+ * simulateGates([{arrivalSec:0,serviceSec:6}],2)
+ */
+function simulateGates(input, gates) {
+    return run(ordered(input), gates);
+}
+/**
+ * Find the smallest gate count satisfying a wait target in seconds.
+ * @returns Zero for an empty trace or null when the supplied cap cannot meet the target.
+ *
+ * @example
+ * const line=arrivals({visitors:150,windowSec:900,serviceSec:12})
+ * requiredGates(line,60,'max')
+ */
+function requiredGates(input, targetSec, metric = 'p95', cap = Math.max(1, input.length)) {
+    integer(targetSec, 'targetSec');
+    integer(cap, 'cap', 1, 1000000);
+    if (metric !== 'max' && metric !== 'p95')
+        throw new TypeError('Unknown metric');
+    const rows = ordered(input);
+    if (!rows.length)
+        return 0;
+    // With one FIFO line and unchanged service times, another gate cannot delay a start.
+    let lo = 1, hi = Math.min(cap, rows.length), answer = null;
+    while (lo <= hi) {
+        const m = Math.floor((hi + lo) / 2), r = run(rows, m);
+        if ((metric === 'p95' ? r.p95WaitSec : r.maxWaitSec) <= targetSec) {
+            answer = m;
+            hi = m - 1;
+        }
+        else
+            lo = m + 1;
+    }
+    return answer;
+}
+
+const $=id=>document.getElementById(id)
+const fields=Array.from(document.querySelectorAll('input,select'))
+const raw="import { arrivals, simulateGates, requiredGates } from 'gate-queue-sim';\n\n/*params*/\nconst line = arrivals({\n  visitors: visitorCount,\n  windowSec: 900,\n  serviceSec: serviceSeconds,\n  profile,\n  seed: 42,\n});\nconst result = simulateGates(line, gateCount);\nconst needed = requiredGates(line, 120);\nconsole.log(result);\n"
+function show(big,unit,detail,rows,note){
+ $('big').textContent=big;$('unit').textContent=unit;$('detail').textContent=detail;$('note').textContent=note;$('bars').replaceChildren()
+ for(const [label,value,percent] of rows){
+ const box=document.createElement('div'),line=document.createElement('div'),key=document.createElement('small'),v=document.createElement('strong'),meter=document.createElement('div'),bar=document.createElement('i')
+ line.className='row';key.textContent=label;v.textContent=value;line.append(key,v);meter.className='meter';bar.style.width=Math.min(100,Math.max(0,percent))+'%';meter.append(bar);box.append(line,meter);$('bars').append(box)
+ }
+}
+let tick=0
+async function refresh(){
+ const current=++tick
+ const values=fields.map(f=>{if(f.type==='range'){$('v'+f.id).textContent=f.value;return Number(f.value)}return f.value})
+ const [x,y,z,profile]=values
+ const [visitorCount,serviceSeconds,gateCount]=values
+ const keys=['visitorCount', 'serviceSeconds', 'gateCount', 'profile']
+ const params=fields.map((f,i)=>'const '+keys[i]+' = '+JSON.stringify(values[i])).join('\n')
+ $('code').value=raw.replace('/*params*/',params);$('copy').textContent='Copy code'
+
+const line = arrivals({
+  visitors: visitorCount,
+  windowSec: 900,
+  serviceSec: serviceSeconds,
+  profile,
+  seed: 42,
+});
+const result = simulateGates(line, gateCount);
+const needed = requiredGates(line, 120);
+
+ if(current!==tick)return
+ show(needed,'gates needed','Current p95 wait · '+Math.round(result.p95WaitSec)+' s',Array.from({length:5},(_,i)=>{const n=Math.max(1,z-2)+i,w=simulateGates(line,n).p95WaitSec;return [n+' gates',w+' s',100*w/Math.max(120,result.maxWaitSec)]}),'Peak line of '+result.peakQueue+' people · 120 s target · seed 42')
+ $('json').textContent=JSON.stringify(result,null,2)
+}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('code').value);$('copy').textContent='Copied'}catch{$('code').focus();$('code').select();$('copy').textContent='Selected · Ctrl/Cmd+C'}}
+$('reset').onclick=()=>{document.querySelector('form').reset();refresh()}
+for(const f of fields)f.oninput=refresh
+refresh()
+</script></body></html>
